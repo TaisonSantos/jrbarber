@@ -24,7 +24,7 @@ function constantTimeEqual(value: string, expected: string) {
 }
 
 function createAdminSession(email: string) {
-  const payload = Buffer.from(JSON.stringify({ email, expiresAt: Date.now() + 8 * 60 * 60 * 1000 })).toString('base64url')
+  const payload = Buffer.from(JSON.stringify({ email, expiresAt: Date.now() + 365 * 24 * 60 * 60 * 1000 })).toString('base64url')
   const signature = createHmac('sha256', adminSessionSecret).update(payload).digest('base64url')
   return `${payload}.${signature}`
 }
@@ -198,7 +198,7 @@ app.post('/api/admin/login', (request: Request, response: Response) => {
   }
   const secure = publicBaseUrl?.startsWith('https://') ? '; Secure' : ''
   response.setHeader('Cache-Control', 'no-store')
-  response.setHeader('Set-Cookie', `jrbarber_admin=${createAdminSession(adminEmail)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${secure}`)
+  response.setHeader('Set-Cookie', `jrbarber_admin=${createAdminSession(adminEmail)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${secure}`)
   return response.json({ email: adminEmail })
 })
 

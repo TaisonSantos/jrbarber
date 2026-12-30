@@ -13,6 +13,21 @@ type ControlData = { queueFeeBrl: number; onlineOpen: boolean; services: Service
 type AdminStats = { sources: { online: number; presencial: number }; hours: { hour: number; count: number }[]; days: { day: string; count: number }[]; weekTotal: number }
 type PixCheckout = { entryId: string; paymentId: string; status: string; amount: number; qrCode: string; qrCodeBase64: string; ticketUrl: string | null }
 
+const CLIENT_PROFILE_KEY = 'jrbarber-client-profile'
+const CLIENT_QUEUE_ENTRY_KEY = 'jrbarber-queue-entry'
+
+function readClientProfile() {
+  try {
+    const profile = JSON.parse(window.localStorage.getItem(CLIENT_PROFILE_KEY) ?? 'null') as { name?: unknown; phone?: unknown } | null
+    if (typeof profile?.name === 'string' && typeof profile.phone === 'string') return { name: profile.name, phone: profile.phone }
+  } catch { /* Ignore invalid or unavailable local storage. */ }
+  return { name: '', phone: '' }
+}
+
+function saveClientProfile(name: string, phone: string) {
+  try { window.localStorage.setItem(CLIENT_PROFILE_KEY, JSON.stringify({ name, phone })) } catch { /* The form remains usable when storage is unavailable. */ }
+}
+
 const money = (value: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value)
 const elapsedTime = (startedAt: string | null | undefined, now: number) => {
   if (!startedAt) return 'iniciando'
@@ -104,8 +119,9 @@ function QueueLoading() {
 }
 
 function Login({ onEnter, onAdmin }: { onEnter: (name: string, phone: string) => void; onAdmin: () => void }) {
-  const [name, setName] = useState('')
-  const [phone, setPhone] = useState('')
+  const [savedProfile] = useState(readClientProfile)
+  const [name, setName] = useState(savedProfile.name)
+  const [phone, setPhone] = useState(savedProfile.phone)
   const [nameError, setNameError] = useState('')
   const [phoneError, setPhoneError] = useState('')
 
@@ -129,6 +145,7 @@ function Login({ onEnter, onAdmin }: { onEnter: (name: string, phone: string) =>
       return
     }
     setPhoneError('')
+    saveClientProfile(name.trim(), phone)
     onEnter(name.trim(), phone)
   }
 
@@ -148,13 +165,13 @@ function Login({ onEnter, onAdmin }: { onEnter: (name: string, phone: string) =>
             <label htmlFor="client-name">NOME COMPLETO <span className="required-mark">*</span></label>
             <div className={`phone-field text-field ${nameError ? 'phone-invalid' : ''}`}>
               <UserRound size={16} aria-hidden="true" />
-              <input id="client-name" type="text" autoComplete="name" placeholder="Como podemos te chamar?" value={name} required onChange={event => { setName(event.target.value); setNameError('') }} />
+              <input id="client-name" type="text" autoComplete="name" placeholder="Como podemos te chamar?" value={name} required onChange={event => { setName(event.target.value); saveClientProfile(event.target.value, phone); setNameError('') }} />
             </div>
             {nameError && <p className="field-error" role="alert">{nameError}</p>}
             <label htmlFor="phone" className="phone-label-spaced">CELULAR COM DDD <span className="required-mark">*</span></label>
             <div className={`phone-field ${phoneError ? 'phone-invalid' : ''}`}>
               <span className="country-code">+55</span>
-              <input id="phone" type="tel" inputMode="tel" autoComplete="tel-national" placeholder="(11) 99999-9999" value={phone} required onChange={event => { setPhone(formatPhone(event.target.value)); setPhoneError('') }} />
+              <input id="phone" type="tel" inputMode="tel" autoComplete="tel-national" placeholder="(11) 99999-9999" value={phone} required onChange={event => { const nextPhone = formatPhone(event.target.value); setPhone(nextPhone); saveClientProfile(name, nextPhone); setPhoneError('') }} />
               <Phone size={15} aria-hidden="true" />
             </div>
             {phoneError && <p className="field-error" role="alert">{phoneError}</p>}
@@ -198,7 +215,7 @@ function Queue({ name, phone, onExit }: { name: string; phone: string; onExit: (
   const [paymentStatus, setPaymentStatus] = useState<'pending' | 'approved'>('pending')
   const [paymentError, setPaymentError] = useState('')
   const [creatingPayment, setCreatingPayment] = useState(false)
-  const entryId = payment?.entryId ?? window.sessionStorage.getItem('jrbarber-queue-entry')
+  const entryId = payment?.entryId ?? window.localStorage.getItem(CLIENT_QUEUE_ENTRY_KEY) ?? window.sessionStorage.getItem(CLIENT_QUEUE_ENTRY_KEY)
   const currentEntry = entries.find(entry => entry.id === entryId)
   const currentIndex = currentEntry ? entries.findIndex(entry => entry.id === currentEntry.id) : -1
   const queueIsDemo = entries.length === 0
@@ -279,7 +296,8 @@ function Queue({ name, phone, onExit }: { name: string; phone: string; onExit: (
         const result = await response.json() as { status: string; queueStatus: string }
         if (active && (result.status === 'approved' || result.queueStatus === 'waiting')) {
           setPaymentStatus('approved')
-          window.sessionStorage.setItem('jrbarber-queue-entry', payment.entryId)
+          window.localStorage.setItem(CLIENT_QUEUE_ENTRY_KEY, payment.entryId)
+          window.sessionStorage.setItem(CLIENT_QUEUE_ENTRY_KEY, payment.entryId)
           const queueResponse = await fetch('/api/queue')
           if (queueResponse.ok) setEntries(await queueResponse.json() as QueueEntry[])
         }
@@ -304,7 +322,8 @@ function Queue({ name, phone, onExit }: { name: string; phone: string; onExit: (
       if (!response.ok) throw new Error(result.error || 'Não foi possível criar o Pix.')
       setPayment(result)
       setPaymentStatus('pending')
-      window.sessionStorage.setItem('jrbarber-queue-entry', result.entryId)
+      window.localStorage.setItem(CLIENT_QUEUE_ENTRY_KEY, result.entryId)
+      window.sessionStorage.setItem(CLIENT_QUEUE_ENTRY_KEY, result.entryId)
     } catch (error) {
       setPaymentError(error instanceof Error ? error.message : 'Não foi possível iniciar o pagamento.')
     } finally {
@@ -760,12 +779,49 @@ export default function App() {
   const [showIntro, setShowIntro] = useState(true)
   const [view, setView] = useState<View>('login')
   const [queueLoading, setQueueLoading] = useState(false)
-  const [name, setName] = useState('')
-  const [phone, setPhone] = useState('')
+  const [savedProfile] = useState(readClientProfile)
+  const [name, setName] = useState(savedProfile.name)
+  const [phone, setPhone] = useState(savedProfile.phone)
   const [adminEmail, setAdminEmail] = useState('')
   const finishIntro = () => setShowIntro(false)
 
+  useEffect(() => {
+    let active = true
+    async function restoreSession() {
+      const profile = readClientProfile()
+      if (profile.name && profile.phone) {
+        setName(profile.name)
+        setPhone(profile.phone)
+      }
+      try {
+        const response = await fetch('/api/admin/session', { cache: 'no-store' })
+        const session = response.ok ? await response.json() as { authenticated?: boolean; email?: string } : null
+        if (active && session?.authenticated && session.email) {
+          setAdminEmail(session.email)
+          setView('admin-panel')
+          setShowIntro(false)
+          return
+        }
+      } catch { /* Restore the client session below if admin session lookup is unavailable. */ }
+
+      const entryId = window.localStorage.getItem(CLIENT_QUEUE_ENTRY_KEY) ?? window.sessionStorage.getItem(CLIENT_QUEUE_ENTRY_KEY)
+      if (!active || !entryId || !profile.name || !profile.phone) return
+      try {
+        const response = await fetch('/api/queue', { cache: 'no-store' })
+        if (!response.ok) return
+        const entries = await response.json() as QueueEntry[]
+        if (active && entries.some(entry => entry.id === entryId)) {
+          setView('queue')
+          setShowIntro(false)
+        }
+      } catch { /* The login screen remains available while the queue service is unreachable. */ }
+    }
+    void restoreSession()
+    return () => { active = false }
+  }, [])
+
   function enterQueue(clientName: string, clientPhone: string) {
+    saveClientProfile(clientName, clientPhone)
     setName(clientName)
     setPhone(clientPhone)
     setQueueLoading(true)

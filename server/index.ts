@@ -526,8 +526,12 @@ app.post('/api/webhooks/mercadopago', async (request, response) => {
   }
 })
 
-app.listen(port, () => {
-  void createQueueTable()
-    .then(() => console.log(`JRBarber API listening on ${port}`))
-    .catch(() => console.error('JRBarber API started; database initialization failed. Check DATABASE_URL.'))
-})
+void createQueueTable()
+  .then(() => console.log('JRBarber database initialized.'))
+  .catch(() => console.error('JRBarber database initialization failed. Check DATABASE_URL.'))
+
+if (!process.env.VERCEL) {
+  app.listen(port, () => console.log(`JRBarber API listening on ${port}`))
+}
+
+export default app

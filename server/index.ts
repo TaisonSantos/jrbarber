@@ -166,6 +166,13 @@ app.post('/api/viewers/presence', async (request: Request, response: Response) =
   } catch { return response.status(500).json({ error: 'Não foi possível registrar a visualização.' }) }
 })
 
+app.post('/api/viewers/presence/leave', async (request: Request, response: Response) => {
+  const viewerId = typeof request.body?.viewerId === 'string' ? request.body.viewerId : ''
+  if (!sql || !/^[0-9a-f-]{36}$/i.test(viewerId)) return response.sendStatus(204)
+  try { await sql`DELETE FROM jrbarber_queue_viewers WHERE viewer_id = ${viewerId}::uuid` } catch { /* A presença expira automaticamente. */ }
+  return response.sendStatus(204)
+})
+
 app.delete('/api/viewers/presence/:viewerId', async (request, response) => {
   if (!sql) return response.sendStatus(204)
   const viewerId = Array.isArray(request.params.viewerId) ? '' : request.params.viewerId
@@ -216,11 +223,11 @@ app.get('/api/admin/queue', requireAdmin, async (_request, response) => {
 app.get('/api/admin/viewers', requireAdmin, async (_request, response) => {
   if (!sql) return response.status(503).json({ error: 'Visualização online ainda não configurada.' })
   try {
-    await sql`DELETE FROM jrbarber_queue_viewers WHERE last_seen < NOW() - INTERVAL '60 seconds'`
+    await sql`DELETE FROM jrbarber_queue_viewers WHERE last_seen < NOW() - INTERVAL '15 seconds'`
     const rows = await sql`SELECT viewer_id, customer_name AS name, phone, last_seen FROM (
         SELECT viewer_id, customer_name, phone, last_seen,
           ROW_NUMBER() OVER (PARTITION BY phone ORDER BY last_seen DESC) AS session_rank
-        FROM jrbarber_queue_viewers WHERE last_seen >= NOW() - INTERVAL '60 seconds'
+        FROM jrbarber_queue_viewers WHERE last_seen >= NOW() - INTERVAL '15 seconds'
       ) AS active_sessions
       WHERE session_rank = 1 ORDER BY last_seen DESC`
     return response.json(rows)

@@ -7,6 +7,7 @@ type AdminQueueEntry = { id: string; name: string; phone: string; email: string;
 type AdminHistoryEntry = AdminQueueEntry & { completed_at: string }
 type AdminSection = 'dashboard' | 'queue' | 'history' | 'control' | 'viewers'
 type QueueViewer = { viewer_id: string; name: string; phone: string; last_seen: string }
+type ViewerVisit = { viewer_id: string; name: string; phone: string; first_seen: string; last_seen: string; ended_at: string | null }
 type QueueConfirmation = { type: 'finish'; entry: AdminQueueEntry } | { type: 'reorder'; draggedId: string; targetId: string; name: string; position: number }
 type ServiceOption = { id: string; name: string; price: number; duration: number; active?: boolean }
 type ControlData = { queueFeeBrl: number; onlineOpen: boolean; services: ServiceOption[] }
@@ -194,14 +195,7 @@ function Login({ onEnter, onAdmin }: { onEnter: (name: string, phone: string) =>
 }
 
 function Queue({ name, phone, onExit }: { name: string; phone: string; onExit: () => void }) {
-  const [viewerId] = useState(() => {
-    const key = 'jrbarber-viewer-session'
-    const existing = window.sessionStorage.getItem(key)
-    if (existing) return existing
-    const created = window.crypto.randomUUID()
-    window.sessionStorage.setItem(key, created)
-    return created
-  })
+  const [viewerId] = useState(() => window.crypto.randomUUID())
   const [lastUpdated, setLastUpdated] = useState('agora mesmo')
   const [currentTime, setCurrentTime] = useState(Date.now())
   const [entries, setEntries] = useState<QueueEntry[]>([])
@@ -434,6 +428,10 @@ function AdminDashboard({ email, onLogout }: { email: string; onLogout: () => vo
   const [entries, setEntries] = useState<AdminQueueEntry[]>([])
   const [viewers, setViewers] = useState<QueueViewer[]>([])
   const [viewersLoading, setViewersLoading] = useState(false)
+  const [viewerVisits, setViewerVisits] = useState<ViewerVisit[]>([])
+  const [viewerVisitsTotal, setViewerVisitsTotal] = useState(0)
+  const [viewerVisitsPage, setViewerVisitsPage] = useState(1)
+  const [viewerVisitsLoading, setViewerVisitsLoading] = useState(false)
   const [history, setHistory] = useState<AdminHistoryEntry[]>([])
   const [historyTotal, setHistoryTotal] = useState(0)
   const [historyPage, setHistoryPage] = useState(1)
@@ -487,6 +485,21 @@ function AdminDashboard({ email, onLogout }: { email: string; onLogout: () => vo
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Falha ao carregar clientes online.')
     } finally { setViewersLoading(false) }
+  }
+
+  async function loadViewerVisits() {
+    setViewerVisitsLoading(true)
+    try {
+      const response = await fetch(`/api/admin/viewers/history?page=${viewerVisitsPage}&pageSize=10`)
+      if (response.status === 401) { onLogout(); return }
+      const result = await response.json() as { visits?: ViewerVisit[]; total?: number; error?: string }
+      if (!response.ok || !Array.isArray(result.visits)) throw new Error(result.error || 'Não foi possível carregar o histórico de visitas.')
+      setViewerVisits(result.visits)
+      setViewerVisitsTotal(Number(result.total ?? 0))
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Falha ao carregar o histórico de visitas.')
+    } finally { setViewerVisitsLoading(false) }
   }
 
   async function loadDashboard() {
@@ -585,14 +598,15 @@ function AdminDashboard({ email, onLogout }: { email: string; onLogout: () => vo
     if (section === 'queue') void loadQueue()
     if (section === 'dashboard') void loadDashboard()
     if (section === 'control') void loadControl()
-    if (section === 'viewers') void loadViewers()
-  }, [section])
+    if (section === 'viewers') { void loadViewers(); void loadViewerVisits() }
+  }, [section, viewerVisitsPage])
 
   useEffect(() => {
     if (section !== 'viewers') return
     const timer = window.setInterval(() => void loadViewers(), 5000)
-    return () => window.clearInterval(timer)
-  }, [section])
+    const historyTimer = window.setInterval(() => void loadViewerVisits(), 20000)
+    return () => { window.clearInterval(timer); window.clearInterval(historyTimer) }
+  }, [section, viewerVisitsPage])
 
   useEffect(() => { if (section === 'history') void loadHistory() }, [section, historyPage, historyFilters])
 
@@ -753,7 +767,17 @@ function AdminDashboard({ email, onLogout }: { email: string; onLogout: () => vo
             {servingEntry && <div className={`admin-current-serving ${queueIsDemo ? 'demo-current-serving' : ''}`}><span className="current-serving-icon"><Scissors size={16} /></span><span className="admin-serving-name"><small>{queueIsDemo ? 'PRÉVIA · EM ATENDIMENTO' : 'EM ATENDIMENTO'}</small><b>{servingEntry.name}</b><i>{servingEntry.service}</i></span><span className="serving-clock"><small>TEMPO DE CORTE</small><b>{elapsedTime(servingEntry.serving_started_at, currentTime)}</b></span>{!queueIsDemo && <button className="admin-action finish-next-action admin-main-finish" disabled={busyId === servingEntry.id} onClick={() => void setStatus(servingEntry, 'completed')}><Check size={14} />Finalizar corte e chamar próximo</button>}</div>}
             <div className="admin-table-wrap"><div className="admin-table-head queue-table-head"><span>ORDEM</span><span>CLIENTE</span><span>SERVIÇO</span><span>STATUS</span><span>ORIGEM</span><span>AÇÃO</span></div>{loading ? <div className="admin-empty">Carregando fila…</div> : shownWaitingEntries.map(entry => <div className={`admin-row queue-admin-row ${entry.status === 'serving' ? 'is-current-client' : ''} ${draggingId === entry.id ? 'is-dragging' : ''}`} key={entry.id} draggable={!queueIsDemo && entry.status === 'waiting'} onDragStart={event => { if ((event.target as HTMLElement).closest('button')) { event.preventDefault(); return }; setDraggingId(entry.id); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', entry.id) }} onDragOver={event => { if (!queueIsDemo && entry.status === 'waiting') { event.preventDefault(); event.dataTransfer.dropEffect = 'move' } }} onDrop={event => { event.preventDefault(); const sourceId = event.dataTransfer.getData('text/plain') || draggingId; if (sourceId) requestQueueReorder(sourceId, entry.id); setDraggingId(null) }} onDragEnd={() => setDraggingId(null)}><span className={`queue-drag-handle ${entry.status === 'waiting' && !queueIsDemo ? 'can-drag' : ''}`} aria-label={entry.status === 'waiting' && !queueIsDemo ? 'Arraste para reorganizar' : undefined}>{entry.status === 'waiting' && !queueIsDemo ? <><GripVertical size={16} /><span className="queue-move-buttons"><button aria-label={`Mover ${entry.name} para cima`} title="Mover para cima" disabled={entries.filter(item => item.status === 'waiting')[0]?.id === entry.id} onClick={() => moveQueueItem(entry.id, -1)}><ArrowUp size={12} /></button><button aria-label={`Mover ${entry.name} para baixo`} title="Mover para baixo" disabled={entries.filter(item => item.status === 'waiting').slice(-1)[0]?.id === entry.id} onClick={() => moveQueueItem(entry.id, 1)}><ArrowDown size={12} /></button></span></> : entry.status === 'serving' ? <Scissors size={14} /> : <span className="drag-spacer" />}</span><div className="admin-customer"><span className="avatar avatar-soft">{entry.name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase()}</span><span><b>{entry.name}</b><small>{entry.phone}{entry.email ? ` · ${entry.email}` : ''}</small></span></div><span className="admin-service">{entry.service}</span><span className={`admin-status ${entry.status}`}><i />{entry.status === 'serving' ? <span>Em atendimento<small className="admin-row-elapsed">{elapsedTime(entry.serving_started_at, currentTime)}</small></span> : 'Aguardando'}</span><span className={`admin-source ${entry.source}`}><i />{entry.source === 'online' ? 'Online' : 'Presencial'}</span><span className="queue-row-action">{queueIsDemo ? <span className="demo-action-label">Prévia</span> : entry.status === 'waiting' ? <button className="admin-action" disabled={busyId === entry.id || Boolean(servingEntry)} onClick={() => void setStatus(entry, 'serving')}><Play size={13} /> Iniciar</button> : <button className="admin-action finish-next-action" disabled={busyId === entry.id} onClick={() => void setStatus(entry, 'completed')}><Check size={13} /> Finalizar corte e chamar próximo</button>}</span></div>)}</div></section>}
 
-          {section === 'viewers' && <section className="viewers-panel"><div className="viewers-summary"><span className="viewers-summary-icon"><Eye size={18} /></span><div><p className="eyebrow">ACESSOS REMOTOS ATIVOS</p><h2>{viewers.length} <small>{viewers.length === 1 ? 'cliente visualizando' : 'clientes visualizando'}</small></h2></div><span className="viewers-live"><i /> AO VIVO</span></div><p className="viewers-caption">Clientes que entraram com nome e celular e mantêm a tela da fila aberta. A lista atualiza automaticamente.</p>{viewersLoading && !viewers.length ? <div className="admin-empty">Buscando clientes online…</div> : viewers.length ? <div className="viewers-list">{viewers.map(viewer => <article className="viewer-card" key={viewer.viewer_id}><span className="avatar avatar-soft">{viewer.name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase()}</span><div className="viewer-details"><b>{viewer.name}</b><span>+{viewer.phone}</span></div><span className="viewer-online-tag"><i /> Visualizando a fila</span><time dateTime={viewer.last_seen}>Visto às {new Date(viewer.last_seen).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time></article>)}</div> : <div className="viewers-empty"><Eye size={20} /><b>Nenhum cliente está visualizando a fila agora.</b><span>Quando alguém abrir a tela da fila, aparecerá aqui.</span></div>}<p className="viewers-footnote">A presença é removida ao sair da tela e expira após 15 segundos sem atualização.</p></section>}
+          {section === 'viewers' && <section className="viewers-panel">
+            <div className="viewers-summary"><span className="viewers-summary-icon"><Eye size={18} /></span><div><p className="eyebrow">ACESSOS REMOTOS ATIVOS</p><h2>{viewers.length} <small>{viewers.length === 1 ? 'cliente visualizando' : 'clientes visualizando'}</small></h2></div><span className="viewers-live"><i /> AO VIVO</span></div>
+            <p className="viewers-caption">Clientes que entraram com nome e celular e mantêm a tela da fila aberta. A lista atualiza automaticamente.</p>
+            {viewersLoading && !viewers.length ? <div className="admin-empty">Buscando clientes online…</div> : viewers.length ? <div className="viewers-list">{viewers.map(viewer => <article className="viewer-card" key={viewer.viewer_id}><span className="avatar avatar-soft">{viewer.name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase()}</span><div className="viewer-details"><b>{viewer.name}</b><span>+{viewer.phone}</span></div><span className="viewer-online-tag"><i /> Visualizando a fila</span><time dateTime={viewer.last_seen}>Visto às {new Date(viewer.last_seen).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time></article>)}</div> : <div className="viewers-empty"><Eye size={20} /><b>Nenhum cliente está visualizando a fila agora.</b><span>Quando alguém abrir a tela da fila, aparecerá aqui.</span></div>}
+            <p className="viewers-footnote">A presença é removida ao sair da tela e expira após 15 segundos sem atualização.</p>
+            <section className="viewer-history">
+              <div className="viewer-history-heading"><div><p className="eyebrow">VISITAS ANTERIORES</p><h2>Histórico de visitantes</h2></div><span className="history-count">{viewerVisitsTotal} registros</span></div>
+              {viewerVisitsLoading && !viewerVisits.length ? <div className="admin-empty">Carregando histórico…</div> : viewerVisits.length ? <div className="viewer-history-list">{viewerVisits.map(visit => <article className="viewer-history-card" key={visit.viewer_id}><span className="avatar avatar-soft">{visit.name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase()}</span><div className="viewer-details"><b>{visit.name}</b><span>+{visit.phone}</span></div><div className="viewer-visit-times"><span>Entrou {new Date(visit.first_seen).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span><span>{visit.ended_at ? `Saiu ${new Date(visit.ended_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'Ainda visualizando'}</span></div></article>)}</div> : <div className="viewer-history-empty"><History size={18} /><span>Nenhuma visita anterior registrada.</span></div>}
+              <div className="history-pagination"><span>{viewerVisitsTotal ? `Página ${viewerVisitsPage} de ${Math.max(1, Math.ceil(viewerVisitsTotal / 10))}` : 'Sem visitas registradas'}</span><div><button className="admin-action" disabled={viewerVisitsPage <= 1 || viewerVisitsLoading} onClick={() => setViewerVisitsPage(page => Math.max(1, page - 1))}>Anterior</button><button className="admin-action" disabled={viewerVisitsPage >= Math.ceil(viewerVisitsTotal / 10) || viewerVisitsLoading || !viewerVisitsTotal} onClick={() => setViewerVisitsPage(page => page + 1)}>Próxima</button></div></div>
+            </section>
+          </section>}
 
           {section === 'history' && <section className="admin-queue-panel"><div className="admin-panel-heading"><div><p className="eyebrow">FINALIZADOS PELO PROPRIETÁRIO</p><h2>Histórico de atendimentos</h2></div><span className="history-count">{historyIsDemo ? shownHistory.length : historyTotal} registros</span></div>
             <div className="history-filters"><label>CLIENTE<input type="search" placeholder="Buscar pelo nome" value={historyFilters.name} onChange={event => { setHistoryPage(1); setHistoryFilters(current => ({ ...current, name: event.target.value })) }} /></label><label>ORIGEM<select value={historyFilters.source} onChange={event => { setHistoryPage(1); setHistoryFilters(current => ({ ...current, source: event.target.value })) }}><option value="">Todas</option><option value="online">Online</option><option value="presencial">Presencial</option></select></label><label>DE<input type="date" value={historyFilters.from} onChange={event => { setHistoryPage(1); setHistoryFilters(current => ({ ...current, from: event.target.value })) }} /></label><label>ATÉ<input type="date" value={historyFilters.to} onChange={event => { setHistoryPage(1); setHistoryFilters(current => ({ ...current, to: event.target.value })) }} /></label><button className="admin-action filter-clear" onClick={() => { setHistoryPage(1); setHistoryFilters({ from: '', to: '', source: '', name: '' }) }}>Limpar</button></div>

@@ -93,6 +93,7 @@ async function createQueueTable() {
   await sql`INSERT INTO jrbarber_settings (id, queue_fee_brl) VALUES (1, ${Number.isFinite(queueFee) && queueFee > 0 ? queueFee : 0.10}) ON CONFLICT (id) DO NOTHING`
   await sql`CREATE TABLE IF NOT EXISTS jrbarber_services (id UUID PRIMARY KEY, name TEXT NOT NULL, price_brl NUMERIC(10,2) NOT NULL DEFAULT 0, duration_minutes INTEGER NOT NULL DEFAULT 30, active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`
   await sql`CREATE TABLE IF NOT EXISTS jrbarber_queue_viewers (viewer_id UUID PRIMARY KEY, customer_name TEXT NOT NULL, phone TEXT NOT NULL, first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(), last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW())`
+  await sql`CREATE TABLE IF NOT EXISTS jrbarber_queue_viewer_visits (viewer_id UUID PRIMARY KEY, customer_name TEXT NOT NULL, phone TEXT NOT NULL, first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(), last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(), ended_at TIMESTAMPTZ)`
 }
 
 function validSignature(dataId: string, requestId: string, signature: string, secret: string) {
@@ -162,6 +163,9 @@ app.post('/api/viewers/presence', async (request: Request, response: Response) =
     await sql`INSERT INTO jrbarber_queue_viewers (viewer_id, customer_name, phone, last_seen)
       VALUES (${viewerId}::uuid, ${name}, ${phone}, NOW())
       ON CONFLICT (viewer_id) DO UPDATE SET customer_name = EXCLUDED.customer_name, phone = EXCLUDED.phone, last_seen = NOW()`
+    await sql`INSERT INTO jrbarber_queue_viewer_visits (viewer_id, customer_name, phone)
+      VALUES (${viewerId}::uuid, ${name}, ${phone})
+      ON CONFLICT (viewer_id) DO UPDATE SET customer_name = EXCLUDED.customer_name, phone = EXCLUDED.phone, last_seen = NOW(), ended_at = NULL`
     return response.sendStatus(204)
   } catch { return response.status(500).json({ error: 'Não foi possível registrar a visualização.' }) }
 })
@@ -169,7 +173,10 @@ app.post('/api/viewers/presence', async (request: Request, response: Response) =
 app.post('/api/viewers/presence/leave', async (request: Request, response: Response) => {
   const viewerId = typeof request.body?.viewerId === 'string' ? request.body.viewerId : ''
   if (!sql || !/^[0-9a-f-]{36}$/i.test(viewerId)) return response.sendStatus(204)
-  try { await sql`DELETE FROM jrbarber_queue_viewers WHERE viewer_id = ${viewerId}::uuid` } catch { /* A presença expira automaticamente. */ }
+  try {
+    await sql`UPDATE jrbarber_queue_viewer_visits SET ended_at = COALESCE(ended_at, NOW()), last_seen = NOW() WHERE viewer_id = ${viewerId}::uuid`
+    await sql`DELETE FROM jrbarber_queue_viewers WHERE viewer_id = ${viewerId}::uuid`
+  } catch { /* A presença expira automaticamente. */ }
   return response.sendStatus(204)
 })
 
@@ -177,7 +184,10 @@ app.delete('/api/viewers/presence/:viewerId', async (request, response) => {
   if (!sql) return response.sendStatus(204)
   const viewerId = Array.isArray(request.params.viewerId) ? '' : request.params.viewerId
   if (!/^[0-9a-f-]{36}$/i.test(viewerId)) return response.sendStatus(204)
-  try { await sql`DELETE FROM jrbarber_queue_viewers WHERE viewer_id = ${viewerId}::uuid` } catch { /* A presença expira automaticamente. */ }
+  try {
+    await sql`UPDATE jrbarber_queue_viewer_visits SET ended_at = COALESCE(ended_at, NOW()), last_seen = NOW() WHERE viewer_id = ${viewerId}::uuid`
+    await sql`DELETE FROM jrbarber_queue_viewers WHERE viewer_id = ${viewerId}::uuid`
+  } catch { /* A presença expira automaticamente. */ }
   return response.sendStatus(204)
 })
 
@@ -223,6 +233,7 @@ app.get('/api/admin/queue', requireAdmin, async (_request, response) => {
 app.get('/api/admin/viewers', requireAdmin, async (_request, response) => {
   if (!sql) return response.status(503).json({ error: 'Visualização online ainda não configurada.' })
   try {
+    await sql`UPDATE jrbarber_queue_viewer_visits SET ended_at = COALESCE(ended_at, last_seen) WHERE ended_at IS NULL AND last_seen < NOW() - INTERVAL '15 seconds'`
     await sql`DELETE FROM jrbarber_queue_viewers WHERE last_seen < NOW() - INTERVAL '15 seconds'`
     const rows = await sql`SELECT viewer_id, customer_name AS name, phone, last_seen FROM (
         SELECT viewer_id, customer_name, phone, last_seen,
@@ -232,6 +243,20 @@ app.get('/api/admin/viewers', requireAdmin, async (_request, response) => {
       WHERE session_rank = 1 ORDER BY last_seen DESC`
     return response.json(rows)
   } catch { return response.status(500).json({ error: 'Não foi possível carregar as visualizações.' }) }
+})
+
+app.get('/api/admin/viewers/history', requireAdmin, async (request, response) => {
+  if (!sql) return response.status(503).json({ error: 'Histórico de visitantes ainda não configurado.' })
+  const page = Math.max(1, Number.parseInt(String(request.query.page ?? '1'), 10) || 1)
+  const pageSize = Math.max(5, Math.min(50, Number.parseInt(String(request.query.pageSize ?? '10'), 10) || 10))
+  try {
+    await sql`UPDATE jrbarber_queue_viewer_visits SET ended_at = COALESCE(ended_at, last_seen) WHERE ended_at IS NULL AND last_seen < NOW() - INTERVAL '15 seconds'`
+    const [countRow] = await sql`SELECT COUNT(*)::int AS total FROM jrbarber_queue_viewer_visits WHERE ended_at IS NOT NULL`
+    const visits = await sql`SELECT viewer_id, customer_name AS name, phone, first_seen, last_seen, ended_at
+      FROM jrbarber_queue_viewer_visits WHERE ended_at IS NOT NULL
+      ORDER BY first_seen DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`
+    return response.json({ visits, total: Number(countRow?.total ?? 0), page, pageSize })
+  } catch { return response.status(500).json({ error: 'Não foi possível carregar o histórico de visitantes.' }) }
 })
 
 app.get('/api/admin/history', requireAdmin, async (request, response) => {
